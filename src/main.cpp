@@ -5,6 +5,7 @@
 #include "forge/pipeline.hpp"
 #include "forge/scan.hpp"
 
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -44,10 +45,6 @@ bool flag(const std::vector<std::string>& args, const std::string& name) {
 
 }  // namespace
 
-#ifdef FORGE_BUILD_GUI
-int forge_gui_main(int argc, char** argv);
-#endif
-
 int main(int argc, char** argv) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
@@ -55,12 +52,14 @@ int main(int argc, char** argv) {
 #ifdef FORGE_BUILD_GUI
 #ifdef _WIN32
         FreeConsole();
-#endif
-        return forge_gui_main(argc, argv);
+        std::string gui = "forge-gui.exe";
+        if (std::system("start \"\" forge-gui.exe") == 0) return 0;
 #else
+        if (std::system("./forge-gui") == 0) return 0;
+#endif
+#endif
         usage();
         return 1;
-#endif
     }
     if (args[0] == "-h" || args[0] == "--help") {
         usage();

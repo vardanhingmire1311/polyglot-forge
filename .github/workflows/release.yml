@@ -20,8 +20,10 @@ jobs:
           mkdir -p dist
           cp build/Release/forge.exe dist/forge.exe || cp build/forge.exe dist/forge.exe
           cp build/Release/forge-gui.exe dist/forge-gui.exe || cp build/forge-gui.exe dist/forge-gui.exe
+          cp build/Release/forge_engine.dll dist/forge_engine.dll || cp build/forge_engine.dll dist/forge_engine.dll
+          cp build/Release/forge_llama.dll dist/forge_llama.dll || cp build/forge_llama.dll dist/forge_llama.dll
           cp -R examples dist/examples
-          powershell Compress-Archive -Path dist/forge.exe,dist/forge-gui.exe,dist/examples -DestinationPath forge-windows-x64.zip
+          powershell Compress-Archive -Path dist/forge.exe,dist/forge-gui.exe,dist/forge_engine.dll,dist/forge_llama.dll,dist/examples -DestinationPath forge-windows-x64.zip
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:

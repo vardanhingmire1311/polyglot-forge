@@ -8,7 +8,11 @@
 #include <vector>
 
 #ifdef FORGE_WITH_LLAMA
-#include "llama.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -146,69 +150,46 @@ int ai_setup(bool force_small) {
 
 #ifdef FORGE_WITH_LLAMA
 static std::string llama_generate(const std::string& model_path, const std::string& prompt, std::string& error) {
-    llama_backend_init();
-    llama_model_params mparams = llama_model_default_params();
-    llama_model* model = llama_model_load_from_file(model_path.c_str(), mparams);
-    if (!model) {
-        error = "failed to load GGUF model";
+    using GenerateFn = char* (*)(const char*, const char*, char*, int);
+    using FreeFn = void (*)(char*);
+#ifdef _WIN32
+    HMODULE lib = LoadLibraryA("forge_llama.dll");
+    if (!lib) {
+        error = "forge_llama.dll was not found next to the application";
         return {};
     }
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = 2048;
-    llama_context* ctx = llama_init_from_model(model, cparams);
-    if (!ctx) {
-        llama_model_free(model);
-        error = "failed to create llama context";
+    auto generate = reinterpret_cast<GenerateFn>(GetProcAddress(lib, "forge_llama_generate"));
+    auto release = reinterpret_cast<FreeFn>(GetProcAddress(lib, "forge_llama_free"));
+#else
+#ifdef __APPLE__
+    const char* name = "libforge_llama.dylib";
+#else
+    const char* name = "libforge_llama.so";
+#endif
+    void* lib = dlopen(name, RTLD_NOW);
+    if (!lib) {
+        // Also try the directory of the running executable via a relative name.
+        lib = dlopen((std::string("./") + name).c_str(), RTLD_NOW);
+    }
+    if (!lib) {
+        error = "forge_llama module was not found";
         return {};
     }
-    const llama_vocab* vocab = llama_model_get_vocab(model);
-    std::vector<llama_token> tokens(prompt.size() + 8);
-    int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                               tokens.data(), static_cast<int32_t>(tokens.size()), true, false);
-    if (n < 0) {
-        tokens.resize(static_cast<std::size_t>(-n));
-        n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                           tokens.data(), static_cast<int32_t>(tokens.size()), true, false);
-    }
-    if (n <= 0) {
-        llama_free(ctx);
-        llama_model_free(model);
-        error = "tokenization failed";
+    auto generate = reinterpret_cast<GenerateFn>(dlsym(lib, "forge_llama_generate"));
+    auto release = reinterpret_cast<FreeFn>(dlsym(lib, "forge_llama_free"));
+#endif
+    if (!generate || !release) {
+        error = "forge_llama module is missing its entry points";
         return {};
     }
-    tokens.resize(static_cast<std::size_t>(n));
-
-    llama_batch_ext* batch = llama_batch_ext_init(ctx);
-    for (llama_token tok : tokens) llama_batch_ext_add_token(batch, 0, tok);
-    llama_batch_ext_set_output_logits(batch, n - 1, true);
-    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-        llama_batch_ext_free(batch);
-        llama_free(ctx);
-        llama_model_free(model);
-        error = "prompt decode failed";
+    char plugin_error[256]{};
+    char* text = generate(model_path.c_str(), prompt.c_str(), plugin_error, sizeof(plugin_error));
+    if (!text) {
+        error = plugin_error[0] ? plugin_error : "llama generation failed";
         return {};
     }
-
-    llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
-    std::string out;
-    const llama_token eos = llama_vocab_eos(vocab);
-    for (int i = 0; i < 256; ++i) {
-        llama_token next = llama_sampler_sample(sampler, ctx, -1);
-        if (next == eos) break;
-        char buf[128];
-        int32_t len = llama_token_to_piece(vocab, next, buf, sizeof(buf), 0, false);
-        if (len > 0) out.append(buf, static_cast<std::size_t>(len));
-        llama_batch_ext_clear(batch);
-        int32_t idx = llama_batch_ext_add_token(batch, 0, next);
-        llama_batch_ext_set_output_logits(batch, idx, true);
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
-    }
-    llama_sampler_free(sampler);
-    llama_batch_ext_free(batch);
-    llama_free(ctx);
-    llama_model_free(model);
-    llama_backend_free();
+    std::string out(text);
+    release(text);
     return out;
 }
 #endif

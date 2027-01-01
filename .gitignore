@@ -37,3 +37,4 @@ models/
 .DS_Store
 Thumbs.db
 imgui.ini
+forge-startup.txt

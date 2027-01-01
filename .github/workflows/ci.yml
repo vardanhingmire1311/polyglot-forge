@@ -32,6 +32,17 @@ jobs:
         run: cmake --build build --config Release -j
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: GUI startup benchmark
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          exe=build/Release/forge-gui.exe
+          if [ ! -f "$exe" ]; then exe=build/forge-gui.exe; fi
+          "$exe" --startup-benchmark
+          test -f forge-startup.txt
+          cat forge-startup.txt
+          ms=$(sed -n 's/startup_ms=//p' forge-startup.txt)
+          awk -v ms="$ms" 'BEGIN { if (ms+0 > 5000) { printf "startup %.1f ms exceeds 5000 ms\n", ms; exit 1 } printf "startup %.1f ms\n", ms }'
       - name: Screenshot GUI
         if: runner.os == 'Linux'
         run: xvfb-run -a ./build/forge-gui --screenshot gui.png
@@ -49,6 +60,8 @@ jobs:
           path: |
             build/Release/forge.exe
             build/Release/forge-gui.exe
+            build/Release/forge_engine.dll
+            build/Release/forge_llama.dll
             examples
           if-no-files-found: error
 
@@ -82,7 +95,7 @@ jobs:
       - name: clang-tidy
         run: |
           GCC_VER=$(g++ -dumpversion | cut -d. -f1)
-          clang-tidy -p build-tidy src/*.cpp --quiet \
+          clang-tidy -p build-tidy src/ai.cpp src/detect.cpp src/fsutil.cpp src/generate.cpp src/gui_model.cpp src/javaee.cpp src/json_out.cpp src/main.cpp src/migrate.cpp src/plan.cpp src/registry.cpp src/scan.cpp src/symbols.cpp src/transforms.cpp src/verify.cpp --quiet \
             --extra-arg=-isystem --extra-arg=/usr/include/c++/${GCC_VER} \
             --extra-arg=-isystem --extra-arg=/usr/include/x86_64-linux-gnu/c++/${GCC_VER} \
             --warnings-as-errors='clang-diagnostic-*'

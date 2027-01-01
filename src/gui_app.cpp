@@ -7,6 +7,8 @@
 #include <GLFW/glfw3.h>
 
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +27,8 @@ struct Ui {
     char source[1024]{};
     char output[1024]{};
     std::thread worker;
+    std::thread background;
+    std::mutex mutex;
     std::atomic<bool> running{false};
 };
 
@@ -253,9 +257,12 @@ bool save_screenshot(const char* path, int width, int height) {
 }  // namespace
 
 int forge_gui_main(int argc, char** argv) {
+    const auto started = std::chrono::steady_clock::now();
     const char* screenshot = nullptr;
+    bool startup_benchmark = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot = argv[++i];
+        if (std::strcmp(argv[i], "--startup-benchmark") == 0) startup_benchmark = true;
     }
 
     if (!glfwInit()) return 1;
@@ -265,7 +272,7 @@ int forge_gui_main(int argc, char** argv) {
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
-    if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    if (screenshot || startup_benchmark) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
     GLFWwindow* window = glfwCreateWindow(1100, 760, "Polyglot Forge", nullptr, nullptr);
     if (!window) {
@@ -282,15 +289,11 @@ int forge_gui_main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Init("#version 150");
 
     Ui ui;
-    forge::gui_refresh_ai(ui.state);
+    ui.state.model_detail = "Checking AI status...";
     forge::gui_log(ui.state, "Choose a source folder, then Scan or Migrate.");
-    if (std::filesystem::exists("examples/legacy-erp")) {
-        copy_field(ui.source, sizeof(ui.source), std::filesystem::absolute("examples/legacy-erp").string());
-        copy_field(ui.output, sizeof(ui.output),
-                   forge::default_gui_output(std::filesystem::absolute("examples/legacy-erp")).string());
-    }
 
     int frames = 0;
+    bool background_started = false;
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         ImGui_ImplOpenGL3_NewFrame();
@@ -304,6 +307,34 @@ int forge_gui_main(int argc, char** argv) {
         glClearColor(0.96f, 0.97f, 0.98f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(window);
+        if (!background_started && !startup_benchmark) {
+            background_started = true;
+            ui.background = std::thread([&ui]() {
+                forge::GuiState snapshot;
+                forge::gui_refresh_ai(snapshot);
+                std::lock_guard<std::mutex> lock(ui.mutex);
+                ui.state.model_present = snapshot.model_present;
+                ui.state.model_detail = snapshot.model_detail;
+            });
+        }
+        if (startup_benchmark) {
+            auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+            std::printf("startup_ms=%.1f\n", ms);
+            std::fflush(stdout);
+            FILE* out = std::fopen("forge-startup.txt", "w");
+            if (out) {
+                std::fprintf(out, "startup_ms=%.1f\n", ms);
+                std::fclose(out);
+            }
+            if (ui.worker.joinable()) ui.worker.join();
+            ImGui_ImplOpenGL3_Shutdown();
+            ImGui_ImplGlfw_Shutdown();
+            ImGui::DestroyContext();
+            glfwDestroyWindow(window);
+            glfwTerminate();
+            return ms > 5000.0 ? 1 : 0;
+        }
         if (screenshot && ++frames >= 3) {
             bool ok = save_screenshot(screenshot, w, h);
             glfwSetWindowShouldClose(window, GLFW_TRUE);
@@ -316,10 +347,10 @@ int forge_gui_main(int argc, char** argv) {
                 return 1;
             }
         }
-        glfwSwapBuffers(window);
     }
 
     if (ui.worker.joinable()) ui.worker.join();
+    if (ui.background.joinable()) ui.background.join();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
