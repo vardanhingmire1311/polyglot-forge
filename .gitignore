@@ -1,0 +1,38 @@
+# Build
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+compile_commands.json
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+/forge
+/forge.exe
+/build/forge
+/build/forge.exe
+
+# IDE
+.idea/
+.vscode/
+*.user
+*.suo
+.vs/
+
+# Runtime
+.forge/
+migrated/
+models/
+*.gguf
+
+# OS
+.DS_Store
+Thumbs.db
