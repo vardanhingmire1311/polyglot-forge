@@ -32,6 +32,18 @@ jobs:
         run: cmake --build build --config Release -j
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Upload Windows binaries
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-windows-x64
+          path: |
+            build/Release/forge.exe
+            build/Release/forge-gui.exe
+            build/Release/forge_engine.dll
+            build/Release/forge_llama.dll
+            examples
+          if-no-files-found: error
       - name: GUI startup benchmark
         if: runner.os == 'Windows'
         shell: bash
@@ -60,18 +72,6 @@ jobs:
         with:
           name: forge-gui-screenshot
           path: gui.png
-      - name: Upload Windows binaries
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: forge-windows-x64
-          path: |
-            build/Release/forge.exe
-            build/Release/forge-gui.exe
-            build/Release/forge_engine.dll
-            build/Release/forge_llama.dll
-            examples
-          if-no-files-found: error
 
   sanitize:
     runs-on: ubuntu-latest
