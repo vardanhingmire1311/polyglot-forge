@@ -7,8 +7,10 @@
 #include "forge/json_out.hpp"
 #include "forge/registry.hpp"
 #include "forge/scan.hpp"
+#include "forge/transforms.hpp"
 #include "forge/verify.hpp"
 
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -31,24 +33,6 @@ void ledger_write(const RunLedger& ledger) {
 
 bool looks_javaee(const Inventory& inv) {
     return inv.languages.count("java") || inv.languages.count("javaee") || inv.languages.count("jsp");
-}
-
-std::string rule_python2to3(std::string text) {
-    // Conservative replacements that are safe on the covered subset.
-    auto replace_all = [](std::string& s, const std::string& a, const std::string& b) {
-        std::size_t pos = 0;
-        while ((pos = s.find(a, pos)) != std::string::npos) {
-            s.replace(pos, a.size(), b);
-            pos += b.size();
-        }
-    };
-    replace_all(text, "xrange(", "range(");
-    replace_all(text, "raw_input(", "input(");
-    replace_all(text, ".iteritems()", ".items()");
-    replace_all(text, ".itervalues()", ".values()");
-    replace_all(text, ".iterkeys()", ".keys()");
-    replace_all(text, "<>", "!=");
-    return text;
 }
 
 }  // namespace
@@ -82,10 +66,48 @@ MigrateResult migrate_project(const std::filesystem::path& source, const std::st
     } else if (target == "python3" || target == "python") {
         for (const auto& file : inv.files) {
             if (file.language != "python") continue;
-            auto text = read_text(source / file.path);
-            write_text(output / "src" / file.path, rule_python2to3(text));
+            write_text(output / "src" / file.path, transform_python2to3(read_text(source / file.path)));
         }
         ledger.tasks.push_back({"generate", "ok", "rule-based Python 2 to 3"});
+    } else if (target == "typescript" || target == "ts") {
+        for (const auto& file : inv.files) {
+            if (file.language != "javascript") continue;
+            auto dest = std::filesystem::path(file.path);
+            dest.replace_extension(".ts");
+            write_text(output / "src" / dest, transform_js_to_ts(read_text(source / file.path)));
+        }
+        write_text(output / "tsconfig.json",
+                   "{\n  \"compilerOptions\": { \"strict\": true, \"target\": \"ES2020\", \"module\": \"ES2020\" },\n"
+                   "  \"include\": [\"src\"]\n}\n");
+        ledger.tasks.push_back({"generate", "ok", "rule-based JavaScript to TypeScript"});
+    } else if (target == "kotlin") {
+        for (const auto& file : inv.files) {
+            if (file.language != "java") continue;
+            bool complete = false;
+            auto dest = std::filesystem::path(file.path);
+            dest.replace_extension(".kt");
+            write_text(output / "src" / dest, transform_java_to_kotlin(read_text(source / file.path), complete));
+            if (!complete) {
+                result.units.push_back({file.path, "needs-review", "Java file uses constructs outside the Kotlin subset"});
+            }
+        }
+        ledger.tasks.push_back({"generate", "ok", "rule-based Java to Kotlin subset"});
+    } else if (target == "php8" || target == "php") {
+        for (const auto& file : inv.files) {
+            if (file.language != "php") continue;
+            write_text(output / "src" / file.path, transform_php7_to_8(read_text(source / file.path)));
+        }
+        ledger.tasks.push_back({"generate", "ok", "rule-based PHP 7 to 8"});
+    } else if (target == "angular") {
+        for (const auto& file : inv.files) {
+            if (file.language != "angularjs" && file.language != "javascript") continue;
+            auto text = read_text(source / file.path);
+            if (text.find("angular.module") == std::string::npos && file.language != "angularjs") continue;
+            auto stem = std::filesystem::path(file.path).stem().string();
+            if (!stem.empty()) stem[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(stem[0])));
+            write_text(output / "src" / (stem + ".component.ts"), transform_angularjs_to_angular(text, stem));
+        }
+        ledger.tasks.push_back({"generate", "ok", "rule-based AngularJS to Angular stubs"});
     } else if (!ai.no_ai) {
         auto st = ai_status();
         if (!st.model_present && !st.endpoint_configured && ai.endpoint.empty()) {
@@ -124,12 +146,13 @@ MigrateResult migrate_project(const std::filesystem::path& source, const std::st
     if (std::filesystem::exists(output / "backend" / "pom.xml")) {
         report = verify_generated(source, output, analysis);
     } else {
+        for (const auto& prior : result.units) report.units.push_back(prior);
         UnitStatus u;
         u.name = "transform";
         u.status = "needs-review";
         u.reason = "Rule output was written, but this path has no generated test suite to verify behavior";
         report.units.push_back(u);
-        report.total = 1;
+        report.total = static_cast<int>(report.units.size());
     }
     write_text(output / "PARITY_MATRIX.csv", parity_csv(analysis, report));
     write_text(output / "verify.json", [&]() {

@@ -27,6 +27,7 @@ TEST(Registry, HasOwnerCatalog) {
 
 TEST(Detect, EveryRegisteredLanguage) {
     auto root = fixture_root();
+    int detected = 0;
     for (const auto& lang : forge::all_languages()) {
         fs::path file;
         if (!lang.extensions.empty()) {
@@ -54,7 +55,10 @@ TEST(Detect, EveryRegisteredLanguage) {
         if (lang.id == "angularjs") EXPECT_EQ(spec->id, "angularjs");
         else if (lang.id == "javaee") EXPECT_EQ(spec->id, "javaee");
         else EXPECT_EQ(spec->id, lang.id) << "detected " << spec->id << " for " << lang.id;
+        ++detected;
     }
+    EXPECT_EQ(detected, forge::language_count());
+    EXPECT_EQ(forge::language_count(), 122);
 }
 
 TEST(Scan, CountsLocAndSymbols) {

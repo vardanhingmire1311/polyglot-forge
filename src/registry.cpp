@@ -61,7 +61,7 @@ const std::vector<LanguageSpec>& all_languages() {
         L("python", "Python", {"web", "data-ai-ml", "enterprise", "scripting-devops"}, {".py"}, "python",
           "indent", true, full(true, "Rule-based Python 2 to 3."), {"requirements.txt", "pyproject.toml"}),
         L("java", "Java", {"web", "enterprise", "mobile", "jvm"}, {".java"}, "java", "c-like", true,
-          full(true, "Java to Kotlin rules and Java EE flagship path."), {"pom.xml"}),
+          full(true, "Java to Kotlin subset and Java EE flagship path."), {"pom.xml"}),
         L("ruby", "Ruby", {"web", "enterprise", "scripting-devops"}, {".rb"}, "", "script", true, full(false),
           {"Gemfile"}),
         L("go", "Go", {"web", "systems-embedded", "enterprise", "concurrent"}, {".go"}, "go", "c-like", true,

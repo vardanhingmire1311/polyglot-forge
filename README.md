@@ -75,6 +75,10 @@ The flagship path is Java EE / JBoss style code (servlets, `@Stateless`, `@Messa
 Rule-based transforms that are implemented and tested:
 
 - Python 2 to 3, conservative replacements only
+- JavaScript to TypeScript, preserving programs that are already valid TypeScript
+- Java to Kotlin for a small class subset; other Java files are marked `needs-review`
+- PHP 7 to 8 for curly string offsets and `(real)` casts
+- AngularJS controllers to Angular standalone component stubs
 - Java EE to Spring Boot 3 + Angular
 
 Other registered languages are detected and analyzed. Planning works for any registered source. Pairs without a rule-based transform stay `needs-review` unless a later AI pass compiles and passes the same gates. AI output is never marked verified just because a model returned text.

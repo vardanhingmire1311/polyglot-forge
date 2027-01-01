@@ -13,6 +13,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <sys/types.h>
 #else
 #include <sys/sysinfo.h>
 #endif
@@ -37,6 +40,12 @@ Hardware detect_hardware() {
     MEMORYSTATUSEX st;
     st.dwLength = sizeof(st);
     if (GlobalMemoryStatusEx(&st)) hw.ram_mb = static_cast<int>(st.ullTotalPhys / (1024 * 1024));
+#elif defined(__APPLE__)
+    int64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) == 0) {
+        hw.ram_mb = static_cast<int>(bytes / (1024 * 1024));
+    }
 #else
     struct sysinfo info {};
     if (sysinfo(&info) == 0) {

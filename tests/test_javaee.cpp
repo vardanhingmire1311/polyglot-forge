@@ -34,13 +34,20 @@ TEST(JavaEe, ExampleScanAndMigrateBackend) {
     EXPECT_EQ(result.exit_code, 2);
     bool backend_verified = false;
     bool contract_verified = false;
+    bool differential_verified = false;
     for (const auto& u : result.units) {
         if (u.name == "backend" && u.status == "verified") backend_verified = true;
         if (u.name == "api-contract" && u.status == "verified") contract_verified = true;
+        if (u.name == "differential-OrderRules" && u.status == "verified") differential_verified = true;
         if (u.status != "verified") {
             EXPECT_FALSE(u.reason.empty());
         }
     }
     EXPECT_TRUE(backend_verified) << "generated backend must compile and pass its tests when Maven is present";
     EXPECT_TRUE(contract_verified);
+    EXPECT_TRUE(differential_verified);
+    std::ifstream parity(out / "PARITY_MATRIX.csv");
+    std::string csv((std::istreambuf_iterator<char>(parity)), std::istreambuf_iterator<char>());
+    EXPECT_NE(csv.find("differential"), std::string::npos);
+    EXPECT_NE(csv.find("match"), std::string::npos);
 }
