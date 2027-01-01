@@ -6,9 +6,22 @@ The source directory is never modified. Output goes to `./migrated/<name>-<stack
 
 ## Windows quick start
 
-1. Download `forge-windows-x64.zip` from the GitHub Releases page and unzip `forge.exe`.
-2. Open Command Prompt in the folder that contains `forge.exe`.
-3. Optional local AI, no API key:
+1. Download `forge-windows-x64.zip` from the GitHub Releases page and unzip it.
+2. Double-click `forge-gui.exe`. You can also double-click `forge.exe` with no arguments to open the same window.
+3. Choose the source folder, pick a target stack, and click Scan, Plan, or Migrate.
+
+![Polyglot Forge desktop window](docs/gui.png)
+
+The window shows the source folder, target stack, output folder, progress, log, and a summary of verified versus needs-review items. Download a free local model from the AI section if you want AI-assisted migration.
+
+Command-line use is still available:
+
+```bat
+forge scan examples\legacy-erp
+forge migrate examples\legacy-erp --to spring-angular
+```
+
+Optional local AI from the command line:
 
 ```bat
 forge ai setup

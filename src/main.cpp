@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 void usage() {
@@ -40,12 +44,27 @@ bool flag(const std::vector<std::string>& args, const std::string& name) {
 
 }  // namespace
 
+#ifdef FORGE_BUILD_GUI
+int forge_gui_main(int argc, char** argv);
+#endif
+
 int main(int argc, char** argv) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
-    if (args.empty() || args[0] == "-h" || args[0] == "--help") {
+    if (args.empty()) {
+#ifdef FORGE_BUILD_GUI
+#ifdef _WIN32
+        FreeConsole();
+#endif
+        return forge_gui_main(argc, argv);
+#else
         usage();
-        return args.empty() ? 1 : 0;
+        return 1;
+#endif
+    }
+    if (args[0] == "-h" || args[0] == "--help") {
+        usage();
+        return 0;
     }
     try {
         const std::string cmd = args[0];

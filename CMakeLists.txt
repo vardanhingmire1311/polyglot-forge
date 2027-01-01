@@ -12,6 +12,7 @@ option(FORGE_WITH_LLAMA "Link llama.cpp for in-process inference" ON)
 option(FORGE_WERROR "Treat warnings as errors" OFF)
 option(FORGE_SANITIZE "Enable ASan and UBSan" OFF)
 option(FORGE_COVERAGE "Enable coverage flags" OFF)
+option(FORGE_BUILD_GUI "Build the desktop GUI" ON)
 
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -94,6 +95,7 @@ add_library(forge_lib
   src/ai.cpp
   src/migrate.cpp
   src/transforms.cpp
+  src/gui_model.cpp
 )
 target_include_directories(forge_lib PUBLIC include third_party)
 target_link_libraries(forge_lib PUBLIC tree_sitter ${FORGE_GRAMMAR_LIBS})
@@ -129,6 +131,60 @@ target_link_libraries(forge PRIVATE forge_lib)
 set_target_properties(forge PROPERTIES OUTPUT_NAME forge)
 forge_strict(forge)
 
+if(FORGE_BUILD_GUI)
+  include(FetchContent)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG 3.4
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.8
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(glfw imgui)
+
+  add_library(forge_gui_lib
+    src/gui_app.cpp
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+  )
+  target_include_directories(forge_gui_lib PUBLIC
+    include
+    third_party/stb
+    ${imgui_SOURCE_DIR}
+    ${imgui_SOURCE_DIR}/backends
+  )
+  target_link_libraries(forge_gui_lib PUBLIC forge_lib glfw)
+  if(APPLE)
+    target_link_libraries(forge_gui_lib PUBLIC "-framework OpenGL" "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+  elseif(UNIX)
+    find_package(OpenGL REQUIRED)
+    target_link_libraries(forge_gui_lib PUBLIC OpenGL::GL)
+  elseif(WIN32)
+    target_link_libraries(forge_gui_lib PUBLIC opengl32)
+  endif()
+
+  target_link_libraries(forge PRIVATE forge_gui_lib)
+  target_compile_definitions(forge PRIVATE FORGE_BUILD_GUI=1)
+
+  add_executable(forge-gui WIN32 src/gui_main.cpp)
+  target_link_libraries(forge-gui PRIVATE forge_gui_lib)
+  set_target_properties(forge-gui PROPERTIES OUTPUT_NAME forge-gui)
+endif()
+
 if(FORGE_BUILD_TESTS)
   include(FetchContent)
   FetchContent_Declare(
@@ -144,8 +200,12 @@ if(FORGE_BUILD_TESTS)
     tests/test_rules.cpp
     tests/test_ai.cpp
     tests/test_robust.cpp
+    tests/test_gui.cpp
   )
   target_link_libraries(forge_tests PRIVATE forge_lib GTest::gtest_main)
+  if(FORGE_BUILD_GUI)
+    target_link_libraries(forge_tests PRIVATE forge_gui_lib)
+  endif()
   target_compile_definitions(forge_tests PRIVATE FORGE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   forge_strict(forge_tests)
   include(GoogleTest)

@@ -17,10 +17,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Install Maven
+      - name: Install Maven and GUI libraries
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y maven; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y maven libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev xvfb
+          fi
           if [ "$RUNNER_OS" = "macOS" ]; then brew install maven; fi
           if [ "$RUNNER_OS" = "Windows" ]; then choco install maven -y; fi
       - name: Configure
@@ -29,14 +32,24 @@ jobs:
         run: cmake --build build --config Release -j
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Upload Windows forge.exe
+      - name: Screenshot GUI
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./build/forge-gui --screenshot gui.png
+      - name: Upload GUI screenshot
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-gui-screenshot
+          path: gui.png
+      - name: Upload Windows binaries
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: forge-windows-x64
           path: |
             build/Release/forge.exe
-            build/forge.exe
+            build/Release/forge-gui.exe
+            examples
           if-no-files-found: error
 
   sanitize:
@@ -50,7 +63,7 @@ jobs:
       - name: Install Maven
         run: sudo apt-get update && sudo apt-get install -y maven
       - name: Configure sanitizers and warnings as errors
-        run: cmake -S . -B build-san -DFORGE_SANITIZE=ON -DFORGE_WERROR=ON -DFORGE_WITH_LLAMA=OFF -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build-san -DFORGE_SANITIZE=ON -DFORGE_WERROR=ON -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_BUILD_TYPE=Debug
       - name: Build
         run: cmake --build build-san -j
       - name: Test
@@ -65,7 +78,7 @@ jobs:
       - name: Install clang-tidy
         run: sudo apt-get update && sudo apt-get install -y clang-tidy
       - name: Configure
-        run: cmake -S . -B build-tidy -DFORGE_WITH_LLAMA=OFF -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+        run: cmake -S . -B build-tidy -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: clang-tidy
         run: |
           GCC_VER=$(g++ -dumpversion | cut -d. -f1)
@@ -81,6 +94,6 @@ jobs:
       - name: Smoke fuzz
         run: |
           sudo apt-get update && sudo apt-get install -y clang
-          cmake -S . -B build-fuzz -DFORGE_BUILD_FUZZ=ON -DFORGE_BUILD_TESTS=OFF -DFORGE_WITH_LLAMA=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake -S . -B build-fuzz -DFORGE_BUILD_FUZZ=ON -DFORGE_BUILD_TESTS=OFF -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build build-fuzz -j
           ./build-fuzz/forge_fuzz -runs=1000 -max_len=4096
