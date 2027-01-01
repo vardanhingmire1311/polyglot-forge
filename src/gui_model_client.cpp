@@ -115,9 +115,9 @@ bool gui_validate(GuiState& state) {
     return sym<Fn>("forge_gui_validate")(state);
 }
 
-bool gui_download_model(GuiState& state, bool small) {
+bool gui_download_model(GuiState& state, bool force_small) {
     using Fn = bool (*)(GuiState&, bool);
-    return sym<Fn>("forge_gui_download_model")(state, small);
+    return sym<Fn>("forge_gui_download_model")(state, force_small);
 }
 
 }  // namespace forge

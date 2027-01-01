@@ -48,6 +48,6 @@ bool gui_scan(GuiState& state);
 bool gui_plan(GuiState& state);
 bool gui_migrate(GuiState& state);
 bool gui_validate(GuiState& state);
-bool gui_download_model(GuiState& state, bool small);
+bool gui_download_model(GuiState& state, bool force_small);
 
 }  // namespace forge

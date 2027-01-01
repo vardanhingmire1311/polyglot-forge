@@ -172,10 +172,10 @@ bool gui_validate(GuiState& state) {
     return code == 0;
 }
 
-bool gui_download_model(GuiState& state, bool small) {
+bool gui_download_model(GuiState& state, bool force_small) {
     state.progress = 0.05f;
-    gui_log(state, small ? "Downloading the small free model." : "Downloading the standard free model.");
-    int code = ai_setup(small);
+    gui_log(state, force_small ? "Downloading the small free model." : "Downloading the standard free model.");
+    int code = ai_setup(force_small);
     gui_refresh_ai(state);
     state.progress = code == 0 ? 1.0f : 0.0f;
     gui_log(state, code == 0 ? "Model download finished." : "Model download failed. Check the network and curl.");
