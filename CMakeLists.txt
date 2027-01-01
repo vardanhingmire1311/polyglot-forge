@@ -1,0 +1,153 @@
+cmake_minimum_required(VERSION 3.20)
+project(polyglot_forge VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(FORGE_BUILD_TESTS "Build unit tests" ON)
+option(FORGE_BUILD_FUZZ "Build libFuzzer target" OFF)
+option(FORGE_WITH_LLAMA "Link llama.cpp for in-process inference" ON)
+option(FORGE_WERROR "Treat warnings as errors" OFF)
+option(FORGE_SANITIZE "Enable ASan and UBSan" OFF)
+option(FORGE_COVERAGE "Enable coverage flags" OFF)
+
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  add_compile_options(/W4 /utf-8)
+  if(FORGE_WERROR)
+    add_compile_options(/WX)
+  endif()
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic)
+  if(FORGE_WERROR)
+    add_compile_options(-Werror)
+  endif()
+endif()
+
+if(FORGE_SANITIZE AND NOT MSVC)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+if(FORGE_COVERAGE AND NOT MSVC)
+  add_compile_options(-O0 -g --coverage)
+  add_link_options(--coverage)
+endif()
+
+# Vendored OSS: nlohmann/json and the tree-sitter C runtime.
+add_library(tree_sitter STATIC
+  third_party/tree-sitter/src/lib.c
+)
+target_include_directories(tree_sitter PUBLIC
+  third_party/tree-sitter/include
+  third_party/tree-sitter/src
+)
+if(NOT MSVC)
+  target_compile_options(tree_sitter PRIVATE -w)
+endif()
+
+function(forge_add_grammar name symbol)
+  set(dir ${CMAKE_SOURCE_DIR}/third_party/grammars/${name})
+  if(NOT EXISTS ${dir}/parser.c)
+    return()
+  endif()
+  set(srcs ${dir}/parser.c)
+  if(EXISTS ${dir}/scanner.c)
+    list(APPEND srcs ${dir}/scanner.c)
+  endif()
+  add_library(ts_${name} STATIC ${srcs})
+  target_include_directories(ts_${name} PUBLIC ${dir} third_party/tree-sitter/include)
+  if(NOT MSVC)
+    target_compile_options(ts_${name} PRIVATE -w)
+  endif()
+  set(FORGE_GRAMMAR_LIBS ${FORGE_GRAMMAR_LIBS} ts_${name} PARENT_SCOPE)
+  set(FORGE_GRAMMAR_DEFS ${FORGE_GRAMMAR_DEFS} FORGE_TS_${symbol} PARENT_SCOPE)
+endfunction()
+
+forge_add_grammar(java JAVA)
+forge_add_grammar(javascript JAVASCRIPT)
+forge_add_grammar(python PYTHON)
+forge_add_grammar(c C)
+forge_add_grammar(go GO)
+forge_add_grammar(json JSON)
+forge_add_grammar(rust RUST)
+
+add_library(forge_lib
+  src/fsutil.cpp
+  src/registry.cpp
+  src/detect.cpp
+  src/symbols.cpp
+  src/scan.cpp
+  src/javaee.cpp
+  src/json_out.cpp
+  src/plan.cpp
+  src/generate.cpp
+  src/verify.cpp
+  src/ai.cpp
+  src/migrate.cpp
+)
+target_include_directories(forge_lib PUBLIC include third_party)
+target_link_libraries(forge_lib PUBLIC tree_sitter ${FORGE_GRAMMAR_LIBS})
+target_compile_definitions(forge_lib PUBLIC ${FORGE_GRAMMAR_DEFS})
+if(WIN32)
+  target_compile_definitions(forge_lib PUBLIC _CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(FORGE_WITH_LLAMA)
+  include(FetchContent)
+  set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    llama
+    GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+    GIT_TAG v1.3.0
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(llama)
+  target_link_libraries(forge_lib PUBLIC llama)
+  target_compile_definitions(forge_lib PUBLIC FORGE_WITH_LLAMA=1)
+endif()
+
+add_executable(forge src/main.cpp)
+target_link_libraries(forge PRIVATE forge_lib)
+set_target_properties(forge PROPERTIES OUTPUT_NAME forge)
+
+if(FORGE_BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz
+  )
+  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+  enable_testing()
+  add_executable(forge_tests
+    tests/test_detect.cpp
+    tests/test_javaee.cpp
+    tests/test_rules.cpp
+    tests/test_ai.cpp
+    tests/test_robust.cpp
+  )
+  target_link_libraries(forge_tests PRIVATE forge_lib GTest::gtest_main)
+  target_compile_definitions(forge_tests PRIVATE FORGE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  include(GoogleTest)
+  gtest_discover_tests(forge_tests)
+
+  add_executable(forge_bench bench/bench_scan.cpp)
+  target_link_libraries(forge_bench PRIVATE forge_lib)
+endif()
+
+if(FORGE_BUILD_FUZZ)
+  add_executable(forge_fuzz tests/fuzz_extract.cpp)
+  target_link_libraries(forge_fuzz PRIVATE forge_lib)
+  target_compile_options(forge_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+  target_link_options(forge_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()
