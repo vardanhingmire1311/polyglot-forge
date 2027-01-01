@@ -13,7 +13,7 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
-          cmake --build build --config Release -j
+          cmake --build build --config Release -j 2
       - name: Package
         shell: bash
         run: |
