@@ -1,0 +1,26 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build forge.exe
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/Release/forge.exe dist/forge.exe || cp build/forge.exe dist/forge.exe
+          powershell Compress-Archive -Path dist/forge.exe -DestinationPath forge-windows-x64.zip
+      - name: Upload
+        uses: softprops/action-gh-release@v2
+        with:
+          files: forge-windows-x64.zip
