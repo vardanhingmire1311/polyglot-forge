@@ -34,6 +34,14 @@
 #include <sys/sysinfo.h>
 #endif
 
+#if defined(__x86_64__) || defined(_M_X64)
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+#endif
+
 namespace forge {
 namespace {
 
@@ -89,6 +97,133 @@ std::filesystem::path model_dir() {
 #endif
 }
 
+namespace {
+
+#if defined(__x86_64__) || defined(_M_X64)
+void cpuid_count(int leaf, int subleaf, int regs[4]) {
+#ifdef _MSC_VER
+    __cpuidex(regs, leaf, subleaf);
+#else
+    __cpuid_count(leaf, subleaf, regs[0], regs[1], regs[2], regs[3]);
+#endif
+}
+
+bool cpu_has(const std::string& features, const char* name) {
+    const std::string padded = " " + features + " ";
+    return padded.find(std::string(" ") + name + " ") != std::string::npos;
+}
+#endif
+
+std::string cpu_feature_list() {
+#if defined(__x86_64__) || defined(_M_X64)
+    int regs[4]{};
+    cpuid_count(1, 0, regs);
+    const bool sse42 = (regs[2] & (1 << 20)) != 0;
+    const bool fma = (regs[2] & (1 << 12)) != 0;
+    const bool avx = (regs[2] & (1 << 28)) != 0;
+    const bool f16c = (regs[2] & (1 << 29)) != 0;
+    cpuid_count(7, 0, regs);
+    const bool avx2 = (regs[1] & (1 << 5)) != 0;
+    const bool bmi2 = (regs[1] & (1 << 8)) != 0;
+    const bool avx512f = (regs[1] & (1 << 16)) != 0;
+    const bool avx512dq = (regs[1] & (1 << 17)) != 0;
+    const bool avx512cd = (regs[1] & (1 << 28)) != 0;
+    const bool avx512bw = (regs[1] & (1 << 30)) != 0;
+    const bool avx512vl = (regs[1] & (1u << 31)) != 0;
+    const bool avx512vbmi = (regs[2] & (1 << 1)) != 0;
+    const bool avx512vnni = (regs[2] & (1 << 11)) != 0;
+    const bool amx_int8 = (regs[3] & (1 << 25)) != 0;
+    cpuid_count(7, 1, regs);
+    const bool avx_vnni = (regs[0] & (1 << 4)) != 0;
+    const bool avx512bf16 = (regs[0] & (1 << 5)) != 0;
+    std::string out = "x86_64";
+    if (sse42) out += " sse4.2";
+    if (avx) out += " avx";
+    if (f16c) out += " f16c";
+    if (fma) out += " fma";
+    if (avx2) out += " avx2";
+    if (bmi2) out += " bmi2";
+    if (avx512f && avx512dq && avx512cd && avx512bw && avx512vl) out += " avx512f";
+    if (avx512vbmi) out += " avx512vbmi";
+    if (avx512vnni) out += " avx512vnni";
+    if (avx512bf16) out += " avx512bf16";
+    if (avx_vnni) out += " avx_vnni";
+    if (amx_int8) out += " amx_int8";
+    return out;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#else
+    return "unknown";
+#endif
+}
+
+std::string select_cpu_variant(const std::string& features) {
+#if defined(__x86_64__) || defined(_M_X64)
+    // Same score ggml uses when it picks a CPU backend. A missing required feature scores 0.
+    struct Variant {
+        const char* name;
+        const char* need[8];
+        int bits[8];
+        int count;
+        bool msvc_ok;
+    };
+    const Variant variants[] = {
+        {"x64", {}, {}, 0, true},
+        {"sse42", {"sse4.2"}, {1 << 2}, 1, true},
+        {"sandybridge", {"sse4.2", "avx"}, {1 << 2, 1 << 4}, 2, true},
+        {"ivybridge", {"sse4.2", "f16c", "avx"}, {1 << 2, 1 << 1, 1 << 4}, 3, false},
+        {"piledriver", {"sse4.2", "f16c", "fma", "avx"}, {1 << 2, 1 << 1, 1, 1 << 4}, 4, false},
+        {"haswell", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5}, 6, true},
+        {"skylakex", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7}, 7, true},
+        {"cannonlake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vbmi"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 8}, 8, true},
+        {"cascadelake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vnni"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 10}, 8, true},
+        {"icelake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vbmi"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 8}, 8, true},
+        {"alderlake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx_vnni"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 6}, 7, true},
+        {"sapphirerapids", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "amx_int8"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 11}, 8, false},
+    };
+    const char* best = "x64";
+    int best_score = 1;
+    for (const auto& variant : variants) {
+#ifdef _MSC_VER
+        if (!variant.msvc_ok) continue;
+#endif
+        int score = 1;
+        bool ok = true;
+        for (int i = 0; i < variant.count; ++i) {
+            if (!cpu_has(features, variant.need[i])) {
+                ok = false;
+                break;
+            }
+            score += variant.bits[i];
+        }
+        if (ok && std::string(variant.name) == "icelake") {
+            if (!cpu_has(features, "avx512vnni")) ok = false;
+            else score += 1 << 10;
+        }
+        if (ok && std::string(variant.name) == "sapphirerapids") {
+            if (!cpu_has(features, "avx512vbmi") || !cpu_has(features, "avx512vnni") || !cpu_has(features, "avx512bf16")) {
+                ok = false;
+            } else {
+                score += (1 << 8) + (1 << 10) + (1 << 9);
+            }
+        }
+        if (ok && score > best_score) {
+            best_score = score;
+            best = variant.name;
+        }
+    }
+    return best;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    (void)features;
+    return "arm";
+#else
+    (void)features;
+    return "generic";
+#endif
+}
+
+}  // namespace
+
 AiStatus ai_status() {
     AiStatus st;
     auto hw = detect_hardware();
@@ -106,6 +241,8 @@ AiStatus ai_status() {
         if (!stem.empty()) st.model_id = stem;
     }
     st.endpoint_configured = std::getenv("FORGE_LLM_BASE_URL") != nullptr;
+    st.cpu_features = cpu_feature_list();
+    st.cpu_variant = select_cpu_variant(st.cpu_features);
     st.detail = st.model_present ? ("local GGUF ready: " + st.model_id) : "no local model; run forge ai setup";
     return st;
 }

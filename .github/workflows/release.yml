@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
           cmake --build build --config Release -j
       - name: Package
         shell: bash
@@ -22,8 +22,9 @@ jobs:
           cp build/Release/forge-gui.exe dist/forge-gui.exe || cp build/forge-gui.exe dist/forge-gui.exe
           cp build/Release/forge_engine.dll dist/forge_engine.dll || cp build/forge_engine.dll dist/forge_engine.dll
           cp build/Release/forge_llama.dll dist/forge_llama.dll || cp build/forge_llama.dll dist/forge_llama.dll
+          cp build/Release/*.dll dist/ || cp build/*.dll dist/
           cp -R examples dist/examples
-          powershell Compress-Archive -Path dist/forge.exe,dist/forge-gui.exe,dist/forge_engine.dll,dist/forge_llama.dll,dist/examples -DestinationPath forge-windows-x64.zip
+          powershell Compress-Archive -Path dist/* -DestinationPath forge-windows-x64.zip
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:

@@ -78,6 +78,8 @@ int main(int argc, char** argv) {
             if (args[1] == "status") {
                 auto st = forge::ai_status();
                 std::cout << st.detail << "\nmodel: " << st.model_id << "\npath: " << st.model_path << "\n";
+                std::cout << "cpu: " << st.cpu_features << "\n";
+                std::cout << "ggml cpu variant: " << st.cpu_variant << "\n";
                 return st.model_present || st.endpoint_configured ? 0 : 1;
             }
         }

@@ -40,6 +40,7 @@ void gui_refresh_ai(GuiState& state) {
     auto st = ai_status();
     state.model_present = st.model_present;
     state.model_detail = st.model_present ? ("Model ready: " + st.model_id) : "No local model installed";
+    if (!st.cpu_variant.empty()) state.model_detail += " | CPU backend: " + st.cpu_variant;
 }
 
 static std::string selected_target(const GuiState& state) {

@@ -27,7 +27,7 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then brew install maven; fi
           if [ "$RUNNER_OS" = "Windows" ]; then choco install maven -y; fi
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
       - name: Build
         run: cmake --build build --config Release -j
       - name: Test
@@ -44,6 +44,39 @@ jobs:
           fi
           export FORGE_TEST_GGUF="$model"
           ./build/forge_tests --gtest_filter=Ai.RealModelLongPrompt
+      - name: Reject AVX-512 in portable binaries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            dumpbin=$(find "/c/Program Files/Microsoft Visual Studio" -name dumpbin.exe | head -1)
+            export PATH="$(dirname "$dumpbin"):$PATH"
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && ! command -v objdump >/dev/null; then
+            export PATH="$(dirname "$(xcrun -f objdump)"):$PATH"
+          fi
+          python3 scripts/check_portable_cpu.py build
+      - name: Real-model long prompt on a Haswell CPU
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Intel SDE is not redistributable from this runner's network, so QEMU's Haswell
+          # CPU model is the compatibility gate: AVX2, FMA, F16C, BMI2, and no AVX-512.
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          model="$HOME/.cache/forge-models/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+          export FORGE_TEST_GGUF="$model"
+          qemu-x86_64 -cpu Haswell ./build/forge ai status | tee /tmp/forge-ai-status.txt || true
+          grep -q "ggml cpu variant: haswell" /tmp/forge-ai-status.txt
+          # Long-prompt decode is covered by the native real-model step. QEMU TCG is
+          # too slow for a multi-thousand-token prompt, so the Haswell gate uses a
+          # short prompt and still loads and runs the AVX2 backend.
+          printf 'Say pong.\n' > /tmp/forge-hsw-prompt.txt
+          # The worker is a child process, so launch it under QEMU directly.
+          # Haswell has AVX2 and no AVX-512, matching the owner's i5-7200U ISA floor.
+          export FORGE_LLAMA_MAX_TOKENS=1
+          qemu-x86_64 -cpu Haswell ./build/forge --llama-worker "$model" /tmp/forge-hsw-prompt.txt /tmp/forge-hsw-out.txt /tmp/forge-hsw-err.txt 2>/tmp/forge-hsw-log.txt
+          grep -q "libggml-cpu-haswell" /tmp/forge-hsw-log.txt
+          test -s /tmp/forge-hsw-out.txt
       - name: Upload Windows binaries
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -52,8 +85,7 @@ jobs:
           path: |
             build/Release/forge.exe
             build/Release/forge-gui.exe
-            build/Release/forge_engine.dll
-            build/Release/forge_llama.dll
+            build/Release/*.dll
             examples
           if-no-files-found: error
       - name: GUI startup benchmark

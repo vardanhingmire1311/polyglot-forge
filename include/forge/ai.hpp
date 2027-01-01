@@ -17,6 +17,8 @@ struct AiStatus {
     std::string model_path;
     std::string model_id;
     std::string detail;
+    std::string cpu_features;
+    std::string cpu_variant;
 };
 
 Hardware detect_hardware();

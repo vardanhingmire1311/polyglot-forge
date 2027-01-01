@@ -170,7 +170,12 @@ extern "C" char* forge_llama_generate(const char* model_path, const char* prompt
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
     std::string out;
-    const int max_new = static_cast<int>(std::min<uint32_t>(256, n_ctx - static_cast<uint32_t>(n) - 1));
+    uint32_t max_tokens = 256;
+    if (const char* cap = std::getenv("FORGE_LLAMA_MAX_TOKENS")) {
+        int parsed = std::atoi(cap);
+        if (parsed > 0) max_tokens = static_cast<uint32_t>(parsed);
+    }
+    const int max_new = static_cast<int>(std::min<uint32_t>(max_tokens, n_ctx - static_cast<uint32_t>(n) - 1));
     llama_pos pos = n;
     for (int i = 0; i < max_new; ++i) {
         if (llama_get_logits_ith(ctx, -1) == nullptr) break;

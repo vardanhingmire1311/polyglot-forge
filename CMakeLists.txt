@@ -114,7 +114,13 @@ if(FORGE_WITH_LLAMA)
   set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
-  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  # Portable release: do not bake the CI CPU into the binary. ggml loads the
+  # best CPU backend at runtime (x64, sse42, haswell/AVX2, and AVX-512 variants).
+  set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+  set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+  set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+  set(GGML_AVX512 OFF CACHE BOOL "" FORCE)
+  set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
   set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(
     llama
@@ -123,17 +129,33 @@ if(FORGE_WITH_LLAMA)
     GIT_SHALLOW TRUE
   )
   FetchContent_MakeAvailable(llama)
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   add_library(forge_llama SHARED src/llama_plugin.cpp)
   target_include_directories(forge_llama PRIVATE include)
   target_link_libraries(forge_llama PRIVATE llama)
-  set_target_properties(forge_llama PROPERTIES OUTPUT_NAME forge_llama)
+  set_target_properties(forge_llama PROPERTIES
+    OUTPUT_NAME forge_llama
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN")
   target_compile_definitions(forge_lib PUBLIC FORGE_WITH_LLAMA=1)
+
+  # llama.cpp writes shared backends to <build>/bin. The loader looks beside the executable.
+  set(FORGE_LLAMA_RUNTIME_DIR "${CMAKE_BINARY_DIR}/bin")
+  if(MSVC)
+    set(FORGE_LLAMA_RUNTIME_DIR "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+  endif()
+  add_custom_command(TARGET forge_llama POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${FORGE_LLAMA_RUNTIME_DIR}" "$<TARGET_FILE_DIR:forge_llama>"
+    COMMENT "Copy ggml CPU backends next to forge_llama")
 endif()
 
 add_executable(forge src/main.cpp)
 target_link_libraries(forge PRIVATE forge_lib)
 set_target_properties(forge PROPERTIES OUTPUT_NAME forge BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 forge_strict(forge)
+if(FORGE_WITH_LLAMA)
+  add_dependencies(forge forge_llama)
+endif()
 
 if(FORGE_BUILD_GUI)
   include(FetchContent)
@@ -216,6 +238,9 @@ if(FORGE_BUILD_TESTS)
     tests/test_gui.cpp
   )
   target_link_libraries(forge_tests PRIVATE forge_lib GTest::gtest_main)
+  if(FORGE_WITH_LLAMA)
+    add_dependencies(forge_tests forge_llama)
+  endif()
   if(FORGE_BUILD_GUI)
     target_link_libraries(forge_tests PRIVATE forge_gui_lib)
   endif()

@@ -43,6 +43,22 @@ TEST(Ai, MissingModelPrintsSetupHintPath) {
     }
 }
 
+TEST(Ai, StatusReportsCpuFeaturesAndBackend) {
+    auto st = forge::ai_status();
+    EXPECT_FALSE(st.cpu_features.empty());
+    EXPECT_FALSE(st.cpu_variant.empty());
+#if defined(__x86_64__) || defined(_M_X64)
+    EXPECT_NE(st.cpu_features.find("x86_64"), std::string::npos);
+    // A CPU without AVX-512 must not be assigned an AVX-512 backend.
+    if (st.cpu_features.find("avx512f") == std::string::npos) {
+        EXPECT_EQ(st.cpu_variant.find("AVX-512"), std::string::npos);
+    }
+    if (st.cpu_features.find("avx2") != std::string::npos && st.cpu_features.find("avx512f") == std::string::npos) {
+        EXPECT_EQ(st.cpu_variant, "haswell");
+    }
+#endif
+}
+
 TEST(Ai, StatusModelIdMatchesTheFileOnDisk) {
     auto dir = forge::model_dir();
     std::filesystem::create_directories(dir);
