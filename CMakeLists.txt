@@ -15,6 +15,9 @@ option(FORGE_COVERAGE "Enable coverage flags" OFF)
 
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  # llama.cpp v1.3.0 still passes u8 string literals to const char* APIs.
+  # MSVC C++20 otherwise types those literals as char8_t and the dependency fails to compile.
+  add_compile_options(/Zc:char8_t-)
 endif()
 
 function(forge_strict target)
