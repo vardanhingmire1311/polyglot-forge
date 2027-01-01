@@ -266,12 +266,13 @@ int forge_gui_main(int argc, char** argv) {
     }
 
     auto write_startup = [](const char* text) {
-        FILE* out = std::fopen("forge-startup.txt", "w");
+        FILE* out = std::fopen("forge-startup.txt", "a");
         if (out) {
             std::fprintf(out, "%s\n", text);
             std::fclose(out);
         }
     };
+    if (startup_benchmark) std::remove("forge-startup.txt");
     glfwSetErrorCallback([](int code, const char* message) {
         FILE* out = std::fopen("forge-startup.txt", "a");
         if (out) {
@@ -293,6 +294,13 @@ int forge_gui_main(int argc, char** argv) {
     if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
     GLFWwindow* window = glfwCreateWindow(1100, 760, "Polyglot Forge", nullptr, nullptr);
+    if (!window) {
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+        if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        window = glfwCreateWindow(1100, 760, "Polyglot Forge", nullptr, nullptr);
+    }
     if (!window) {
         glfwDefaultWindowHints();
         if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -346,7 +354,7 @@ int forge_gui_main(int argc, char** argv) {
             auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
             std::printf("startup_ms=%.1f\n", ms);
             std::fflush(stdout);
-            FILE* out = std::fopen("forge-startup.txt", "w");
+            FILE* out = std::fopen("forge-startup.txt", "a");
             if (out) {
                 std::fprintf(out, "startup_ms=%.1f\n", ms);
                 std::fclose(out);
