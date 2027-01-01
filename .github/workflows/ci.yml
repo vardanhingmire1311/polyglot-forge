@@ -48,6 +48,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          # GitHub's Windows runner has no OpenGL driver. Mesa llvmpipe supplies one for the benchmark only.
+          curl -L --fail -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          "/c/Program Files/7-Zip/7z.exe" x -omesa mesa.7z >/dev/null
+          gl=$(find mesa -iname opengl32.dll | grep -i x64 | head -1)
+          gallium=$(dirname "$gl")/libgallium_wgl.dll
+          cp "$gl" "$gallium" build/Release/
+          export GALLIUM_DRIVER=llvmpipe
           exe=build/Release/forge-gui.exe
           if [ ! -f "$exe" ]; then exe=build/forge-gui.exe; fi
           set +e
