@@ -5,10 +5,24 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <cstdint>
 #include <vector>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #ifdef FORGE_WITH_LLAMA
-#include "llama.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -18,6 +32,14 @@
 #include <sys/types.h>
 #else
 #include <sys/sysinfo.h>
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
 #endif
 
 namespace forge {
@@ -75,6 +97,133 @@ std::filesystem::path model_dir() {
 #endif
 }
 
+namespace {
+
+#if defined(__x86_64__) || defined(_M_X64)
+void cpuid_count(int leaf, int subleaf, int regs[4]) {
+#ifdef _MSC_VER
+    __cpuidex(regs, leaf, subleaf);
+#else
+    __cpuid_count(leaf, subleaf, regs[0], regs[1], regs[2], regs[3]);
+#endif
+}
+
+bool cpu_has(const std::string& features, const char* name) {
+    const std::string padded = " " + features + " ";
+    return padded.find(std::string(" ") + name + " ") != std::string::npos;
+}
+#endif
+
+std::string cpu_feature_list() {
+#if defined(__x86_64__) || defined(_M_X64)
+    int regs[4]{};
+    cpuid_count(1, 0, regs);
+    const bool sse42 = (regs[2] & (1 << 20)) != 0;
+    const bool fma = (regs[2] & (1 << 12)) != 0;
+    const bool avx = (regs[2] & (1 << 28)) != 0;
+    const bool f16c = (regs[2] & (1 << 29)) != 0;
+    cpuid_count(7, 0, regs);
+    const bool avx2 = (regs[1] & (1 << 5)) != 0;
+    const bool bmi2 = (regs[1] & (1 << 8)) != 0;
+    const bool avx512f = (regs[1] & (1 << 16)) != 0;
+    const bool avx512dq = (regs[1] & (1 << 17)) != 0;
+    const bool avx512cd = (regs[1] & (1 << 28)) != 0;
+    const bool avx512bw = (regs[1] & (1 << 30)) != 0;
+    const bool avx512vl = (regs[1] & (1u << 31)) != 0;
+    const bool avx512vbmi = (regs[2] & (1 << 1)) != 0;
+    const bool avx512vnni = (regs[2] & (1 << 11)) != 0;
+    const bool amx_int8 = (regs[3] & (1 << 25)) != 0;
+    cpuid_count(7, 1, regs);
+    const bool avx_vnni = (regs[0] & (1 << 4)) != 0;
+    const bool avx512bf16 = (regs[0] & (1 << 5)) != 0;
+    std::string out = "x86_64";
+    if (sse42) out += " sse4.2";
+    if (avx) out += " avx";
+    if (f16c) out += " f16c";
+    if (fma) out += " fma";
+    if (avx2) out += " avx2";
+    if (bmi2) out += " bmi2";
+    if (avx512f && avx512dq && avx512cd && avx512bw && avx512vl) out += " avx512f";
+    if (avx512vbmi) out += " avx512vbmi";
+    if (avx512vnni) out += " avx512vnni";
+    if (avx512bf16) out += " avx512bf16";
+    if (avx_vnni) out += " avx_vnni";
+    if (amx_int8) out += " amx_int8";
+    return out;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#else
+    return "unknown";
+#endif
+}
+
+std::string select_cpu_variant(const std::string& features) {
+#if defined(__x86_64__) || defined(_M_X64)
+    // Same score ggml uses when it picks a CPU backend. A missing required feature scores 0.
+    struct Variant {
+        const char* name;
+        const char* need[8];
+        int bits[8];
+        int count;
+        bool msvc_ok;
+    };
+    const Variant variants[] = {
+        {"x64", {}, {}, 0, true},
+        {"sse42", {"sse4.2"}, {1 << 2}, 1, true},
+        {"sandybridge", {"sse4.2", "avx"}, {1 << 2, 1 << 4}, 2, true},
+        {"ivybridge", {"sse4.2", "f16c", "avx"}, {1 << 2, 1 << 1, 1 << 4}, 3, false},
+        {"piledriver", {"sse4.2", "f16c", "fma", "avx"}, {1 << 2, 1 << 1, 1, 1 << 4}, 4, false},
+        {"haswell", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5}, 6, true},
+        {"skylakex", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7}, 7, true},
+        {"cannonlake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vbmi"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 8}, 8, true},
+        {"cascadelake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vnni"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 10}, 8, true},
+        {"icelake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "avx512vbmi"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 8}, 8, true},
+        {"alderlake", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx_vnni"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 6}, 7, true},
+        {"sapphirerapids", {"sse4.2", "f16c", "fma", "bmi2", "avx", "avx2", "avx512f", "amx_int8"}, {1 << 2, 1 << 1, 1, 1 << 3, 1 << 4, 1 << 5, 1 << 7, 1 << 11}, 8, false},
+    };
+    const char* best = "x64";
+    int best_score = 1;
+    for (const auto& variant : variants) {
+#ifdef _MSC_VER
+        if (!variant.msvc_ok) continue;
+#endif
+        int score = 1;
+        bool ok = true;
+        for (int i = 0; i < variant.count; ++i) {
+            if (!cpu_has(features, variant.need[i])) {
+                ok = false;
+                break;
+            }
+            score += variant.bits[i];
+        }
+        if (ok && std::string(variant.name) == "icelake") {
+            if (!cpu_has(features, "avx512vnni")) ok = false;
+            else score += 1 << 10;
+        }
+        if (ok && std::string(variant.name) == "sapphirerapids") {
+            if (!cpu_has(features, "avx512vbmi") || !cpu_has(features, "avx512vnni") || !cpu_has(features, "avx512bf16")) {
+                ok = false;
+            } else {
+                score += (1 << 8) + (1 << 10) + (1 << 9);
+            }
+        }
+        if (ok && score > best_score) {
+            best_score = score;
+            best = variant.name;
+        }
+    }
+    return best;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    (void)features;
+    return "arm";
+#else
+    (void)features;
+    return "generic";
+#endif
+}
+
+}  // namespace
+
 AiStatus ai_status() {
     AiStatus st;
     auto hw = detect_hardware();
@@ -87,8 +236,14 @@ AiStatus ai_status() {
     }
     st.model_path = path.string();
     st.model_present = std::filesystem::exists(path);
+    if (st.model_present) {
+        auto stem = path.stem().string();
+        if (!stem.empty()) st.model_id = stem;
+    }
     st.endpoint_configured = std::getenv("FORGE_LLM_BASE_URL") != nullptr;
-    st.detail = st.model_present ? "local GGUF ready" : "no local model; run forge ai setup";
+    st.cpu_features = cpu_feature_list();
+    st.cpu_variant = select_cpu_variant(st.cpu_features);
+    st.detail = st.model_present ? ("local GGUF ready: " + st.model_id) : "no local model; run forge ai setup";
     return st;
 }
 
@@ -144,71 +299,194 @@ int ai_setup(bool force_small) {
     return 0;
 }
 
+std::size_t ai_prompt_char_budget() {
+    auto hw = detect_hardware();
+    std::size_t ctx = hw.ram_mb >= 16000 ? 16384 : 8192;
+    if (hw.ram_mb > 0 && hw.ram_mb < 6000) ctx = 4096;
+    // One character can be one token. Leave room for the instruction and the reply.
+    return ctx > 512 ? ctx - 512 : 512;
+}
+
 #ifdef FORGE_WITH_LLAMA
+static std::string llama_generate(const std::string& model_path, const std::string& prompt, std::string& error);
+#endif
+
+int llama_worker_main(int argc, char** argv) {
+    if (argc < 2 || std::string(argv[1]) != "--llama-worker") return -1;
+    if (argc < 6) return 2;
+    std::string error;
+#ifdef FORGE_WITH_LLAMA
+    auto text = llama_generate(argv[2], read_text(argv[3]), error);
+#else
+    error = "This build has no in-process llama.cpp";
+    std::string text;
+#endif
+    if (text.empty()) {
+        write_text(argv[5], error.empty() ? "llama generation failed" : error);
+        return 1;
+    }
+    write_text(argv[4], text);
+    return 0;
+}
+
+#ifdef FORGE_WITH_LLAMA
+static std::filesystem::path current_executable() {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    return std::filesystem::path(buf);
+#elif defined(__APPLE__)
+    char buf[4096]{};
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0) return std::filesystem::path(buf);
+    return {};
+#else
+    std::error_code ec;
+    auto path = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::path{} : path;
+#endif
+}
+
+static std::filesystem::path find_worker() {
+    if (const char* forced = std::getenv("FORGE_WORKER")) {
+        if (forced[0] && std::filesystem::exists(forced)) return forced;
+    }
+    auto self = current_executable();
+    auto dir = self.parent_path();
+#ifdef _WIN32
+    const char* names[] = {"forge.exe", "forge-gui.exe"};
+#else
+    const char* names[] = {"forge", "forge-gui"};
+#endif
+    for (const char* name : names) {
+        auto candidate = dir / name;
+        if (std::filesystem::exists(candidate)) return candidate;
+    }
+    auto stem = self.filename().string();
+    if (stem.find("forge") != std::string::npos) return self;
+    return {};
+}
+
+static int run_worker(const std::filesystem::path& worker, const std::filesystem::path& model,
+                      const std::filesystem::path& prompt, const std::filesystem::path& out,
+                      const std::filesystem::path& err) {
+#ifdef _WIN32
+    std::wstring cmd = L"\"" + worker.wstring() + L"\" --llama-worker \"" + model.wstring() + L"\" \"" +
+                       prompt.wstring() + L"\" \"" + out.wstring() + L"\" \"" + err.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::wstring cwd = worker.parent_path().wstring();
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                        cwd.empty() ? nullptr : cwd.c_str(), &si, &pi)) {
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        auto dir = worker.parent_path().string();
+        if (!dir.empty() && chdir(dir.c_str()) != 0) _exit(127);
+        execl(worker.c_str(), worker.c_str(), "--llama-worker", model.c_str(), prompt.c_str(), out.c_str(),
+              err.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 1;
+#endif
+}
+
+static std::string llama_generate_isolated(const std::string& model_path, const std::string& prompt, std::string& error) {
+    auto worker = find_worker();
+    if (worker.empty() || std::getenv("FORGE_LLAMA_INPROCESS")) {
+        return llama_generate(model_path, prompt, error);
+    }
+    auto dir = std::filesystem::temp_directory_path();
+    auto stamp = std::to_string(static_cast<unsigned long long>(
+#ifdef _WIN32
+        GetCurrentProcessId()
+#else
+        getpid()
+#endif
+        ));
+    auto prompt_path = dir / ("forge-llama-prompt-" + stamp + ".txt");
+    auto out_path = dir / ("forge-llama-out-" + stamp + ".txt");
+    auto err_path = dir / ("forge-llama-err-" + stamp + ".txt");
+    write_text(prompt_path, prompt);
+    std::filesystem::remove(out_path);
+    std::filesystem::remove(err_path);
+    int code = run_worker(worker, model_path, prompt_path, out_path, err_path);
+    std::filesystem::remove(prompt_path);
+    if (code != 0 || !std::filesystem::exists(out_path)) {
+        error = std::filesystem::exists(err_path) ? read_text(err_path) : "";
+        if (error.empty()) {
+            error = "inference worker exited with code " + std::to_string(code) +
+                    "; the unit was left for review and the app stayed up";
+        }
+        std::filesystem::remove(out_path);
+        std::filesystem::remove(err_path);
+        return {};
+    }
+    auto text = read_text(out_path);
+    std::filesystem::remove(out_path);
+    std::filesystem::remove(err_path);
+    if (text.empty()) error = "inference worker returned empty output";
+    return text;
+}
+
 static std::string llama_generate(const std::string& model_path, const std::string& prompt, std::string& error) {
-    llama_backend_init();
-    llama_model_params mparams = llama_model_default_params();
-    llama_model* model = llama_model_load_from_file(model_path.c_str(), mparams);
-    if (!model) {
-        error = "failed to load GGUF model";
+    using GenerateFn = char* (*)(const char*, const char*, char*, int);
+    using FreeFn = void (*)(char*);
+#ifdef _WIN32
+    HMODULE lib = LoadLibraryA("forge_llama.dll");
+    if (!lib) {
+        error = "forge_llama.dll was not found next to the application";
         return {};
     }
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = 2048;
-    llama_context* ctx = llama_init_from_model(model, cparams);
-    if (!ctx) {
-        llama_model_free(model);
-        error = "failed to create llama context";
+    auto generate = reinterpret_cast<GenerateFn>(GetProcAddress(lib, "forge_llama_generate"));
+    auto release = reinterpret_cast<FreeFn>(GetProcAddress(lib, "forge_llama_free"));
+#else
+#ifdef __APPLE__
+    const char* name = "libforge_llama.dylib";
+#else
+    const char* name = "libforge_llama.so";
+#endif
+    void* lib = dlopen(name, RTLD_NOW);
+    if (!lib) {
+        auto beside = current_executable().parent_path() / name;
+        lib = dlopen(beside.c_str(), RTLD_NOW);
+    }
+    if (!lib) {
+        lib = dlopen((std::string("./") + name).c_str(), RTLD_NOW);
+    }
+    if (!lib) {
+        error = "forge_llama module was not found";
         return {};
     }
-    const llama_vocab* vocab = llama_model_get_vocab(model);
-    std::vector<llama_token> tokens(prompt.size() + 8);
-    int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                               tokens.data(), static_cast<int32_t>(tokens.size()), true, false);
-    if (n < 0) {
-        tokens.resize(static_cast<std::size_t>(-n));
-        n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                           tokens.data(), static_cast<int32_t>(tokens.size()), true, false);
-    }
-    if (n <= 0) {
-        llama_free(ctx);
-        llama_model_free(model);
-        error = "tokenization failed";
+    auto generate = reinterpret_cast<GenerateFn>(dlsym(lib, "forge_llama_generate"));
+    auto release = reinterpret_cast<FreeFn>(dlsym(lib, "forge_llama_free"));
+#endif
+    if (!generate || !release) {
+        error = "forge_llama module is missing its entry points";
         return {};
     }
-    tokens.resize(static_cast<std::size_t>(n));
-
-    llama_batch_ext* batch = llama_batch_ext_init(ctx);
-    for (llama_token tok : tokens) llama_batch_ext_add_token(batch, 0, tok);
-    llama_batch_ext_set_output_logits(batch, n - 1, true);
-    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
-        llama_batch_ext_free(batch);
-        llama_free(ctx);
-        llama_model_free(model);
-        error = "prompt decode failed";
+    char plugin_error[256]{};
+    char* text = generate(model_path.c_str(), prompt.c_str(), plugin_error, sizeof(plugin_error));
+    if (!text) {
+        error = plugin_error[0] ? plugin_error : "llama generation failed";
         return {};
     }
-
-    llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
-    std::string out;
-    const llama_token eos = llama_vocab_eos(vocab);
-    for (int i = 0; i < 256; ++i) {
-        llama_token next = llama_sampler_sample(sampler, ctx, -1);
-        if (next == eos) break;
-        char buf[128];
-        int32_t len = llama_token_to_piece(vocab, next, buf, sizeof(buf), 0, false);
-        if (len > 0) out.append(buf, static_cast<std::size_t>(len));
-        llama_batch_ext_clear(batch);
-        int32_t idx = llama_batch_ext_add_token(batch, 0, next);
-        llama_batch_ext_set_output_logits(batch, idx, true);
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
-    }
-    llama_sampler_free(sampler);
-    llama_batch_ext_free(batch);
-    llama_free(ctx);
-    llama_model_free(model);
-    llama_backend_free();
+    std::string out(text);
+    release(text);
     return out;
 }
 #endif
@@ -250,7 +528,7 @@ std::string ai_complete(const std::string& prompt, const AiOptions& options, std
         return {};
     }
 #ifdef FORGE_WITH_LLAMA
-    return llama_generate(st.model_path, prompt, error);
+    return llama_generate_isolated(st.model_path, prompt, error);
 #else
     error = "This build has no in-process llama.cpp. Set FORGE_LLM_BASE_URL or rebuild with FORGE_WITH_LLAMA=ON.";
     return {};

@@ -5,9 +5,14 @@
 #include "forge/pipeline.hpp"
 #include "forge/scan.hpp"
 
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -41,11 +46,26 @@ bool flag(const std::vector<std::string>& args, const std::string& name) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    int worker = forge::llama_worker_main(argc, argv);
+    if (worker >= 0) return worker;
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
-    if (args.empty() || args[0] == "-h" || args[0] == "--help") {
+    if (args.empty()) {
+#ifdef FORGE_BUILD_GUI
+#ifdef _WIN32
+        FreeConsole();
+        std::string gui = "forge-gui.exe";
+        if (std::system("start \"\" forge-gui.exe") == 0) return 0;
+#else
+        if (std::system("./forge-gui") == 0) return 0;
+#endif
+#endif
         usage();
-        return args.empty() ? 1 : 0;
+        return 1;
+    }
+    if (args[0] == "-h" || args[0] == "--help") {
+        usage();
+        return 0;
     }
     try {
         const std::string cmd = args[0];
@@ -58,6 +78,8 @@ int main(int argc, char** argv) {
             if (args[1] == "status") {
                 auto st = forge::ai_status();
                 std::cout << st.detail << "\nmodel: " << st.model_id << "\npath: " << st.model_path << "\n";
+                std::cout << "cpu: " << st.cpu_features << "\n";
+                std::cout << "ggml cpu variant: " << st.cpu_variant << "\n";
                 return st.model_present || st.endpoint_configured ? 0 : 1;
             }
         }

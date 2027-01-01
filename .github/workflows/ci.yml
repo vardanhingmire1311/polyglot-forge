@@ -17,27 +17,113 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Install Maven
+      - name: Install Maven and GUI libraries
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update && sudo apt-get install -y maven; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y maven libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev xvfb
+          fi
           if [ "$RUNNER_OS" = "macOS" ]; then brew install maven; fi
           if [ "$RUNNER_OS" = "Windows" ]; then choco install maven -y; fi
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
       - name: Build
-        run: cmake --build build --config Release -j
+        shell: bash
+        run: cmake --build build --config Release -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Upload Windows forge.exe
-        if: runner.os == 'Windows'
+      - name: Real-model long prompt
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.cache/forge-models"
+          model="$HOME/.cache/forge-models/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+          if [ ! -f "$model" ]; then
+            curl -L --fail --retry 3 -o "$model" \
+              "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+          fi
+          export FORGE_TEST_GGUF="$model"
+          ./build/forge_tests --gtest_filter=Ai.RealModelLongPrompt
+      - name: Reject AVX-512 in portable binaries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            dumpbin=$(find "/c/Program Files/Microsoft Visual Studio" -name dumpbin.exe | head -1)
+            export PATH="$(dirname "$dumpbin"):$PATH"
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && ! command -v objdump >/dev/null; then
+            export PATH="$(dirname "$(xcrun -f objdump)"):$PATH"
+          fi
+          python3 scripts/check_portable_cpu.py build
+      - name: Real-model long prompt on a Haswell CPU
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Intel SDE is not redistributable from this runner's network, so QEMU's Haswell
+          # CPU model is the compatibility gate: AVX2, FMA, F16C, BMI2, and no AVX-512.
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          model="$HOME/.cache/forge-models/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+          export FORGE_TEST_GGUF="$model"
+          qemu-x86_64 -cpu Haswell ./build/forge ai status | tee /tmp/forge-ai-status.txt || true
+          grep -q "ggml cpu variant: haswell" /tmp/forge-ai-status.txt
+          # Long-prompt decode is covered by the native real-model step. QEMU TCG is
+          # too slow for a multi-thousand-token prompt, so the Haswell gate uses a
+          # short prompt and still loads and runs the AVX2 backend.
+          printf 'Say pong.\n' > /tmp/forge-hsw-prompt.txt
+          # The worker is a child process, so launch it under QEMU directly.
+          # Haswell has AVX2 and no AVX-512, matching the owner's i5-7200U ISA floor.
+          export FORGE_LLAMA_MAX_TOKENS=1
+          qemu-x86_64 -cpu Haswell ./build/forge --llama-worker "$model" /tmp/forge-hsw-prompt.txt /tmp/forge-hsw-out.txt /tmp/forge-hsw-err.txt 2>/tmp/forge-hsw-log.txt
+          grep -q "libggml-cpu-haswell" /tmp/forge-hsw-log.txt
+          test -s /tmp/forge-hsw-out.txt
+      - name: Upload Windows binaries
+        if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: forge-windows-x64
           path: |
             build/Release/forge.exe
-            build/forge.exe
+            build/Release/forge-gui.exe
+            build/Release/*.dll
+            examples
           if-no-files-found: error
+      - name: GUI startup benchmark
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # GitHub's Windows runner has no OpenGL driver. Mesa llvmpipe supplies one for the benchmark only.
+          curl -L --fail -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          "/c/Program Files/7-Zip/7z.exe" x -omesa mesa.7z >/dev/null
+          gl=$(find mesa -iname opengl32.dll | grep -i x64 | head -1)
+          gallium=$(dirname "$gl")/libgallium_wgl.dll
+          cp "$gl" "$gallium" build/Release/
+          export GALLIUM_DRIVER=llvmpipe
+          exe=build/Release/forge-gui.exe
+          if [ ! -f "$exe" ]; then exe=build/forge-gui.exe; fi
+          set +e
+          "$exe" --startup-benchmark
+          status=$?
+          set -e
+          echo "forge-gui exit: $status"
+          if [ ! -f forge-startup.txt ]; then
+            echo "forge-startup.txt was not written"
+            exit 1
+          fi
+          cat forge-startup.txt
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          ms=$(sed -n 's/startup_ms=//p' forge-startup.txt)
+          awk -v ms="$ms" 'BEGIN { if (ms+0 > 5000) { printf "startup %.1f ms exceeds 5000 ms\n", ms; exit 1 } printf "startup %.1f ms\n", ms }'
+      - name: Screenshot GUI
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./build/forge-gui --screenshot gui.png
+      - name: Upload GUI screenshot
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-gui-screenshot
+          path: gui.png
 
   sanitize:
     runs-on: ubuntu-latest
@@ -50,7 +136,7 @@ jobs:
       - name: Install Maven
         run: sudo apt-get update && sudo apt-get install -y maven
       - name: Configure sanitizers and warnings as errors
-        run: cmake -S . -B build-san -DFORGE_SANITIZE=ON -DFORGE_WERROR=ON -DFORGE_WITH_LLAMA=OFF -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -S . -B build-san -DFORGE_SANITIZE=ON -DFORGE_WERROR=ON -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_BUILD_TYPE=Debug
       - name: Build
         run: cmake --build build-san -j
       - name: Test
@@ -65,11 +151,11 @@ jobs:
       - name: Install clang-tidy
         run: sudo apt-get update && sudo apt-get install -y clang-tidy
       - name: Configure
-        run: cmake -S . -B build-tidy -DFORGE_WITH_LLAMA=OFF -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+        run: cmake -S . -B build-tidy -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: clang-tidy
         run: |
           GCC_VER=$(g++ -dumpversion | cut -d. -f1)
-          clang-tidy -p build-tidy src/*.cpp --quiet \
+          clang-tidy -p build-tidy src/ai.cpp src/detect.cpp src/fsutil.cpp src/generate.cpp src/gui_model.cpp src/javaee.cpp src/json_out.cpp src/main.cpp src/migrate.cpp src/plan.cpp src/registry.cpp src/scan.cpp src/symbols.cpp src/transforms.cpp src/verify.cpp --quiet \
             --extra-arg=-isystem --extra-arg=/usr/include/c++/${GCC_VER} \
             --extra-arg=-isystem --extra-arg=/usr/include/x86_64-linux-gnu/c++/${GCC_VER} \
             --warnings-as-errors='clang-diagnostic-*'
@@ -81,6 +167,6 @@ jobs:
       - name: Smoke fuzz
         run: |
           sudo apt-get update && sudo apt-get install -y clang
-          cmake -S . -B build-fuzz -DFORGE_BUILD_FUZZ=ON -DFORGE_BUILD_TESTS=OFF -DFORGE_WITH_LLAMA=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake -S . -B build-fuzz -DFORGE_BUILD_FUZZ=ON -DFORGE_BUILD_TESTS=OFF -DFORGE_WITH_LLAMA=OFF -DFORGE_BUILD_GUI=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           cmake --build build-fuzz -j
           ./build-fuzz/forge_fuzz -runs=1000 -max_len=4096

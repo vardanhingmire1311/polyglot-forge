@@ -10,6 +10,8 @@
 #include "forge/transforms.hpp"
 #include "forge/verify.hpp"
 
+#include <algorithm>
+#include <vector>
 #include <cctype>
 #include <fstream>
 #include <iostream>
@@ -112,28 +114,55 @@ MigrateResult migrate_project(const std::filesystem::path& source, const std::st
         auto st = ai_status();
         if (!st.model_present && !st.endpoint_configured && ai.endpoint.empty()) {
             std::cout << "No rule-based transform for this pair and no local model. Run: forge ai setup\n";
-            ledger.tasks.push_back({"ai", "skipped", "forge ai setup"});
-            result.units.push_back({"transform", "needs-review", "no rule-based transform and no local model"});
-            result.all_verified = false;
-            result.exit_code = 2;
-            ledger.ok = false;
-            ledger.finished_at = now_iso();
-            ledger_write(ledger);
-            write_report(output);
-            return result;
         }
         std::string error;
+        const std::size_t budget = ai_prompt_char_budget();
+        const std::string pair_note = target == "spring-angular"
+            ? "Python or other source to Spring Boot + Angular has no rule-based transform. "
+            : "No rule-based transform for this pair. ";
         for (const auto& file : inv.files) {
             if (file.language.empty()) continue;
-            auto text = read_text(source / file.path, 20000);
-            std::string prompt = "Translate this " + file.language + " file to " + target +
-                                 ". Keep public symbols. Return only code.\n" + text;
-            auto out = ai_complete(prompt, ai, error);
-            if (out.empty()) {
-                result.units.push_back({file.path, "needs-review", error});
+            auto text = read_text(source / file.path, 2 * 1024 * 1024);
+            std::vector<std::string> chunks;
+            if (text.size() <= budget) {
+                chunks.push_back(text);
             } else {
-                write_text(output / "ai" / file.path, out);
-                result.units.push_back({file.path, "needs-review", "AI output requires compile and parity gates"});
+                std::size_t start = 0;
+                while (start < text.size()) {
+                    std::size_t take = std::min(budget, text.size() - start);
+                    if (start + take < text.size()) {
+                        auto nl = text.rfind('\n', start + take);
+                        if (nl != std::string::npos && nl > start) take = nl - start + 1;
+                    }
+                    chunks.push_back(text.substr(start, take));
+                    start += take;
+                }
+            }
+            std::string combined;
+            std::string fail;
+            for (std::size_t i = 0; i < chunks.size(); ++i) {
+                std::string prompt = "Translate this " + file.language + " file to " + target +
+                                     ". Keep public symbols. Return only code.\n";
+                if (chunks.size() > 1) {
+                    prompt += "Part " + std::to_string(i + 1) + " of " + std::to_string(chunks.size()) + ".\n";
+                }
+                prompt += chunks[i];
+                error.clear();
+                auto out = ai_complete(prompt, ai, error);
+                if (out.empty()) {
+                    fail = error.empty() ? "AI returned no output" : error;
+                    break;
+                }
+                combined += out;
+                if (!combined.empty() && combined.back() != '\n') combined.push_back('\n');
+            }
+            if (!fail.empty()) {
+                result.units.push_back({file.path, "needs-review",
+                                        pair_note + "AI could not translate this unit: " + fail});
+            } else {
+                write_text(output / "ai" / file.path, combined);
+                result.units.push_back({file.path, "needs-review",
+                                        pair_note + "AI output cannot be verified until it compiles and passes parity checks"});
             }
         }
         ledger.tasks.push_back({"ai", "needs-review", "AI units are never auto-verified without compile"});
@@ -147,11 +176,13 @@ MigrateResult migrate_project(const std::filesystem::path& source, const std::st
         report = verify_generated(source, output, analysis);
     } else {
         for (const auto& prior : result.units) report.units.push_back(prior);
-        UnitStatus u;
-        u.name = "transform";
-        u.status = "needs-review";
-        u.reason = "Rule output was written, but this path has no generated test suite to verify behavior";
-        report.units.push_back(u);
+        if (result.units.empty()) {
+            UnitStatus u;
+            u.name = "transform";
+            u.status = "needs-review";
+            u.reason = "Rule output was written, but this path has no generated test suite to verify behavior";
+            report.units.push_back(u);
+        }
         report.total = static_cast<int>(report.units.size());
     }
     write_text(output / "PARITY_MATRIX.csv", parity_csv(analysis, report));
@@ -160,8 +191,16 @@ MigrateResult migrate_project(const std::filesystem::path& source, const std::st
         s << "{\n  \"verified\": " << report.verified << ",\n  \"total\": " << report.total << ",\n  \"units\": [\n";
         for (std::size_t i = 0; i < report.units.size(); ++i) {
             const auto& u = report.units[i];
-            s << "    {\"name\": \"" << u.name << "\", \"status\": \"" << u.status << "\", \"reason\": \""
-              << u.reason << "\"}" << (i + 1 < report.units.size() ? "," : "") << "\n";
+            std::string reason = u.reason;
+            for (char& c : reason) {
+                if (c == '"' || c == '\\' || c == '\n' || c == '\r') c = ' ';
+            }
+            std::string name = u.name;
+            for (char& c : name) {
+                if (c == '"' || c == '\\') c = ' ';
+            }
+            s << "    {\"name\": \"" << name << "\", \"status\": \"" << u.status << "\", \"reason\": \""
+              << reason << "\"}" << (i + 1 < report.units.size() ? "," : "") << "\n";
         }
         s << "  ]\n}\n";
         return s.str();

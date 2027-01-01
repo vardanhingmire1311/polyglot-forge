@@ -10,16 +10,21 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build forge.exe
+      - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --config Release -j
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF
+          cmake --build build --config Release -j 2
       - name: Package
         shell: bash
         run: |
           mkdir -p dist
           cp build/Release/forge.exe dist/forge.exe || cp build/forge.exe dist/forge.exe
-          powershell Compress-Archive -Path dist/forge.exe -DestinationPath forge-windows-x64.zip
+          cp build/Release/forge-gui.exe dist/forge-gui.exe || cp build/forge-gui.exe dist/forge-gui.exe
+          cp build/Release/forge_engine.dll dist/forge_engine.dll || cp build/forge_engine.dll dist/forge_engine.dll
+          cp build/Release/forge_llama.dll dist/forge_llama.dll || cp build/forge_llama.dll dist/forge_llama.dll
+          cp build/Release/*.dll dist/ || cp build/*.dll dist/
+          cp -R examples dist/examples
+          powershell Compress-Archive -Path dist/* -DestinationPath forge-windows-x64.zip
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:
