@@ -38,9 +38,17 @@ jobs:
         run: |
           exe=build/Release/forge-gui.exe
           if [ ! -f "$exe" ]; then exe=build/forge-gui.exe; fi
+          set +e
           "$exe" --startup-benchmark
-          test -f forge-startup.txt
+          status=$?
+          set -e
+          echo "forge-gui exit: $status"
+          if [ ! -f forge-startup.txt ]; then
+            echo "forge-startup.txt was not written"
+            exit 1
+          fi
           cat forge-startup.txt
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           ms=$(sed -n 's/startup_ms=//p' forge-startup.txt)
           awk -v ms="$ms" 'BEGIN { if (ms+0 > 5000) { printf "startup %.1f ms exceeds 5000 ms\n", ms; exit 1 } printf "startup %.1f ms\n", ms }'
       - name: Screenshot GUI

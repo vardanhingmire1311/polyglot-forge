@@ -265,17 +265,41 @@ int forge_gui_main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--startup-benchmark") == 0) startup_benchmark = true;
     }
 
-    if (!glfwInit()) return 1;
+    auto write_startup = [](const char* text) {
+        FILE* out = std::fopen("forge-startup.txt", "w");
+        if (out) {
+            std::fprintf(out, "%s\n", text);
+            std::fclose(out);
+        }
+    };
+    glfwSetErrorCallback([](int code, const char* message) {
+        FILE* out = std::fopen("forge-startup.txt", "a");
+        if (out) {
+            std::fprintf(out, "glfw_error %d %s\n", code, message ? message : "");
+            std::fclose(out);
+        }
+    });
+    if (!glfwInit()) {
+        write_startup("glfwInit failed");
+        return 1;
+    }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
-    if (screenshot || startup_benchmark) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    // Keep the benchmark window visible. Hidden windows fail on some Windows runners.
+    if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
     GLFWwindow* window = glfwCreateWindow(1100, 760, "Polyglot Forge", nullptr, nullptr);
     if (!window) {
+        glfwDefaultWindowHints();
+        if (screenshot) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        window = glfwCreateWindow(1100, 760, "Polyglot Forge", nullptr, nullptr);
+    }
+    if (!window) {
+        write_startup("glfwCreateWindow failed");
         glfwTerminate();
         return 1;
     }
