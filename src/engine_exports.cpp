@@ -1,3 +1,4 @@
+#include "forge/ai.hpp"
 #include "forge/gui_model.hpp"
 
 #ifdef _WIN32
@@ -14,6 +15,7 @@ FORGE_EXPORT bool forge_gui_validate(forge::GuiState& state) { return forge::gui
 FORGE_EXPORT bool forge_gui_download_model(forge::GuiState& state, bool force_small) {
     return forge::gui_download_model(state, force_small);
 }
+FORGE_EXPORT int forge_llama_worker(int argc, char** argv) { return forge::llama_worker_main(argc, argv); }
 FORGE_EXPORT void forge_engine_warm() {
     // Touch the language registry on a background thread after the first frame.
     forge::gui_targets();

@@ -46,6 +46,8 @@ bool flag(const std::vector<std::string>& args, const std::string& name) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    int worker = forge::llama_worker_main(argc, argv);
+    if (worker >= 0) return worker;
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
     if (args.empty()) {

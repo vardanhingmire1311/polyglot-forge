@@ -129,6 +129,12 @@ bool gui_migrate(GuiState& state) {
     state.progress = 0.15f;
     auto target = selected_target(state);
     gui_log(state, "Migrating to " + target);
+    if (target == "spring-angular") {
+        gui_log(state, "Spring Boot + Angular is rule-based only for Java EE. Other languages, including Python, use AI and stay needs-review until verified.");
+    }
+    if (!state.use_ai) {
+        gui_log(state, "Use AI is off. Pairs without a rule-based transform will be marked needs-review.");
+    }
     AiOptions ai;
     ai.no_ai = !state.use_ai;
     auto result = migrate_project(state.source, target, state.output, state.one_to_n, ai);
@@ -153,6 +159,7 @@ bool gui_migrate(GuiState& state) {
         state.summary.languages.push_back(id + " (" + std::to_string(stats.files) + " files)");
     }
     state.progress = 1.0f;
+    for (const auto& reason : state.summary.reasons) gui_log(state, reason);
     gui_log(state, result.all_verified ? "Migration verified." : "Migration finished with items that need review.");
     return result.exit_code == 0 || result.exit_code == 2;
 }
